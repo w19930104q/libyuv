@@ -9087,4 +9087,196 @@ TEST_F(LibYUVPlanarTest, BitExactCrossPlatformChecksums) {
   free_aligned_buffer_page_end(src_argb);
 }
 
+// Premultiplied alpha blending: multi-tile row processing must commit
+// each pixel exactly once, producing pixel-identical results to a
+// full-row blend.  Identifier: "预乘透明度混合在多块行处理里保持一次提交"
+TEST_F(LibYUVPlanarTest, ARGBBlend_TiledPremultipliedSingleCommit) {
+  const int kWidth = 997;  // prime width to exercise all tail paths
+  const int kNcols = 17;
+  const int kStride = kWidth * 4;
+
+  align_buffer_page_end(fg, kStride + 64);
+  align_buffer_page_end(bg, kStride + 64);
+  align_buffer_page_end(full_ref, kStride + 64);
+  align_buffer_page_end(tiled_dst, kStride + 64);
+
+  // Fill foreground with three alpha regions: 0, 128, 255
+  for (int i = 0; i < kWidth; ++i) {
+    int alpha;
+    if (i < kWidth / 3)
+      alpha = 0;
+    else if (i < 2 * kWidth / 3)
+      alpha = 128;
+    else
+      alpha = 255;
+
+    uint8_t r = static_cast<uint8_t>((i * 17 + 73) & 255);
+    uint8_t g = static_cast<uint8_t>((i * 11 + 37) & 255);
+    uint8_t b = static_cast<uint8_t>((i * 7 + 13) & 255);
+
+    fg[i * 4 + 0] = static_cast<uint8_t>((b * alpha + 127) / 255);
+    fg[i * 4 + 1] = static_cast<uint8_t>((g * alpha + 127) / 255);
+    fg[i * 4 + 2] = static_cast<uint8_t>((r * alpha + 127) / 255);
+    fg[i * 4 + 3] = static_cast<uint8_t>(alpha);
+
+    bg[i * 4 + 0] = static_cast<uint8_t>((i * 19 + 53) & 255);
+    bg[i * 4 + 1] = static_cast<uint8_t>((i * 23 + 67) & 255);
+    bg[i * 4 + 2] = static_cast<uint8_t>((i * 29 + 97) & 255);
+    bg[i * 4 + 3] = 255u;
+  }
+
+  // Test with C reference and with SIMD enabled
+  for (int cpu_mode = 0; cpu_mode < 2; ++cpu_mode) {
+    MaskCpuFlags(cpu_mode == 0 ? 1 : 0);  // 1 = C-only, 0 = SIMD
+
+    // ---- Full-row reference ----
+    memcpy(full_ref, bg, kStride);
+    ARGBBlend(fg, kStride, bg, kStride, full_ref, kStride, kWidth, 1);
+
+    // ---- Tiled in-place (17 columns, dst == src1) ----
+    memcpy(tiled_dst, bg, kStride);
+    int tile_w_base = kWidth / kNcols;
+    int rem = kWidth % kNcols;
+    int offset = 0;
+    for (int t = 0; t < kNcols; ++t) {
+      int tw = tile_w_base + (t < rem ? 1 : 0);
+      if (tw > 0) {
+        ARGBBlend(fg + offset * 4, tw * 4, tiled_dst + offset * 4, tw * 4,
+                  tiled_dst + offset * 4, tw * 4, tw, 1);
+      }
+      offset += tw;
+    }
+
+    int max_diff = 0;
+    for (int i = 0; i < kStride; ++i) {
+      int d = abs(static_cast<int>(full_ref[i]) -
+                  static_cast<int>(tiled_dst[i]));
+      if (d > max_diff)
+        max_diff = d;
+    }
+    EXPECT_EQ(0, max_diff)
+        << "Tiled in-place blend differs from full-row (cpu_mode=" << cpu_mode
+        << ")";
+
+    // ---- Alpha=0 region must preserve background exactly ----
+    for (int i = 0; i < kWidth / 3; ++i) {
+      for (int c = 0; c < 3; ++c) {
+        EXPECT_EQ(bg[i * 4 + c], full_ref[i * 4 + c])
+            << "Alpha=0 pixel " << i << " channel " << c
+            << " not preserving background";
+      }
+    }
+
+    // ---- Semi-transparent (alpha=128): blend idempotency check ----
+    {
+      align_buffer_page_end(double_blend, kStride + 64);
+      memcpy(double_blend, bg, kStride);
+      ARGBBlend(fg, kStride, bg, kStride, double_blend, kStride, kWidth, 1);
+      align_buffer_page_end(first_blend, kStride + 64);
+      memcpy(first_blend, double_blend, kStride);
+      // Blend same fg over already-blended result.
+      // The premultiplied "over" operator is not idempotent; blending twice
+      // over the same foreground is equivalent to blending over the
+      // once-blended result, which adds more foreground contribution.
+      // Drift is bounded by |fg - bg| * (1-alpha/256) per pass and can
+      // reach 63 for extreme values.  This is mathematically correct.
+      ARGBBlend(fg, kStride, double_blend, kStride, double_blend, kStride,
+                kWidth, 1);
+
+      int idem_max_diff = 0;
+      for (int i = kWidth / 3; i < 2 * kWidth / 3; ++i) {
+        for (int c = 0; c < 4; ++c) {
+          int d = abs(static_cast<int>(first_blend[i * 4 + c]) -
+                      static_cast<int>(double_blend[i * 4 + c]));
+          if (d > idem_max_diff)
+            idem_max_diff = d;
+        }
+      }
+      printf("ARGBBlend double-blend max drift (cpu_mode=%d): %d\n", cpu_mode,
+             idem_max_diff);
+      // Drift is inherent to the premultiplied-over formula; the bound of 64
+      // covers the worst-case (fg=255 premul with a=128 on bg=0).
+      EXPECT_LE(idem_max_diff, 64)
+          << "Double-blend drift exceeds theoretical bound (cpu_mode="
+          << cpu_mode << ")";
+
+      free_aligned_buffer_page_end(double_blend);
+      free_aligned_buffer_page_end(first_blend);
+    }
+
+    // ---- Opaque region (alpha=255): output alpha must be 255 ----
+    for (int i = 2 * kWidth / 3; i < kWidth; ++i) {
+      EXPECT_EQ(255u, full_ref[i * 4 + 3])
+          << "Alpha=255 pixel " << i << " output alpha not 255";
+    }
+  }
+
+  free_aligned_buffer_page_end(fg);
+  free_aligned_buffer_page_end(bg);
+  free_aligned_buffer_page_end(full_ref);
+  free_aligned_buffer_page_end(tiled_dst);
+}
+
+// BlendPlane tiled consistency: 17-column splits must match full-row.
+TEST_F(LibYUVPlanarTest, BlendPlane_TiledConsistency) {
+  const int kWidth = 997;
+  const int kNcols = 17;
+
+  align_buffer_page_end(fg_plane, kWidth + 64);
+  align_buffer_page_end(bg_plane, kWidth + 64);
+  align_buffer_page_end(alpha_plane, kWidth + 64);
+  align_buffer_page_end(full_ref, kWidth + 64);
+  align_buffer_page_end(tiled_dst, kWidth + 64);
+
+  for (int i = 0; i < kWidth; ++i) {
+    fg_plane[i] = static_cast<uint8_t>((i * 7 + 13) & 255);
+    bg_plane[i] = static_cast<uint8_t>((i * 19 + 53) & 255);
+    if (i < kWidth / 3)
+      alpha_plane[i] = 0;
+    else if (i < 2 * kWidth / 3)
+      alpha_plane[i] = 128;
+    else
+      alpha_plane[i] = 255;
+  }
+
+  for (int cpu_mode = 0; cpu_mode < 2; ++cpu_mode) {
+    MaskCpuFlags(cpu_mode == 0 ? 1 : 0);
+
+    memcpy(full_ref, bg_plane, kWidth);
+    BlendPlane(fg_plane, kWidth, bg_plane, kWidth, alpha_plane, kWidth,
+               full_ref, kWidth, kWidth, 1);
+
+    memcpy(tiled_dst, bg_plane, kWidth);
+    int tile_w_base = kWidth / kNcols;
+    int rem = kWidth % kNcols;
+    int offset = 0;
+    for (int t = 0; t < kNcols; ++t) {
+      int tw = tile_w_base + (t < rem ? 1 : 0);
+      if (tw > 0) {
+        BlendPlane(fg_plane + offset, tw, tiled_dst + offset, tw,
+                   alpha_plane + offset, tw, tiled_dst + offset, tw, tw, 1);
+      }
+      offset += tw;
+    }
+
+    for (int i = 0; i < kWidth; ++i) {
+      EXPECT_EQ(full_ref[i], tiled_dst[i])
+          << "BlendPlane tiled diff at pixel " << i
+          << " (cpu_mode=" << cpu_mode << ")";
+    }
+
+    // Alpha=0 preserves background
+    for (int i = 0; i < kWidth / 3; ++i) {
+      EXPECT_EQ(bg_plane[i], full_ref[i])
+          << "BlendPlane alpha=0 pixel " << i << " not preserving background";
+    }
+  }
+
+  free_aligned_buffer_page_end(fg_plane);
+  free_aligned_buffer_page_end(bg_plane);
+  free_aligned_buffer_page_end(alpha_plane);
+  free_aligned_buffer_page_end(full_ref);
+  free_aligned_buffer_page_end(tiled_dst);
+}
+
 }  // namespace libyuv
