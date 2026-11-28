@@ -4006,6 +4006,145 @@ TEST_F(LibYUVConvertTest, HalfConvertWidthsAndIdentities) {
   free_aligned_buffer_page_end_16(duv16_opt);
 }
 
+// Chroma-pair identity: I420 ↔ NV12 round-trip must preserve each (U,V) pair
+// byte-exactly.  Extra dst/uv stride and odd dimensions exercise the
+// non-coalesced row path and the ANY tail handlers.
+TEST_F(LibYUVConvertTest, I420NV12ChromaPairIdentity) {
+  const int kHeights[] = {1, 2, 3, 4, -1, -3, -4};
+  const int kWidths[] = {1,  2,  3,  15, 16,  17,  31,  32,
+                         33, 63, 64, 65, 127, 128, 129, 257};
+  const int kMaxW = 260;
+  const int kMaxH = 4;
+
+  align_buffer_page_end(src_y, kMaxW * kMaxH);
+  align_buffer_page_end(src_u, kMaxW * kMaxH);
+  align_buffer_page_end(src_v, kMaxW * kMaxH);
+  align_buffer_page_end(tmp_y, kMaxW * kMaxH);
+  align_buffer_page_end(tmp_uv, kMaxW * 2 * kMaxH);
+  align_buffer_page_end(dst_y, kMaxW * kMaxH);
+  align_buffer_page_end(dst_u, kMaxW * kMaxH);
+  align_buffer_page_end(dst_v, kMaxW * kMaxH);
+
+  MemRandomize(src_y, kMaxW * kMaxH);
+  MemRandomize(src_u, kMaxW * kMaxH);
+  MemRandomize(src_v, kMaxW * kMaxH);
+
+  int cpu_masks[4];
+  const int num_masks = GetI422TestCpuMasks(benchmark_cpu_info_, cpu_masks);
+
+  // C reference round-trip with extra stride.
+  MaskCpuFlags(disable_cpu_flags_);
+  for (int height : kHeights) {
+    const int abs_h = height < 0 ? -height : height;
+    const int half_h = (abs_h + 1) >> 1;
+    for (int width : kWidths) {
+      const int half_w = (width + 1) >> 1;
+      // Extra stride defeats coalesce optimisation.
+      const int extra_stride_y = width + 64;
+      const int extra_stride_uv = half_w * 2 + 64;
+      const int extra_stride_u = half_w + 64;
+      const int extra_stride_v = half_w + 64;
+
+      memset(tmp_y, 0, extra_stride_y * abs_h);
+      memset(tmp_uv, 0, extra_stride_uv * half_h);
+      memset(dst_y, 0, extra_stride_y * abs_h);
+      memset(dst_u, 0, extra_stride_u * half_h);
+      memset(dst_v, 0, extra_stride_v * half_h);
+
+      // I420 → NV12 (C)
+      EXPECT_EQ(0,
+                I420ToNV12(src_y, width, src_u, half_w, src_v, half_w, tmp_y,
+                           extra_stride_y, tmp_uv, extra_stride_uv, width,
+                           height));
+      // NV12 → I420 (C) with extra src strides
+      EXPECT_EQ(0, NV12ToI420(tmp_y, extra_stride_y, tmp_uv, extra_stride_uv,
+                              dst_y, extra_stride_y, dst_u, extra_stride_u,
+                              dst_v, extra_stride_v, width, abs_h));
+
+      for (int y = 0; y < half_h; ++y) {
+        ASSERT_EQ(0, memcmp(src_u + y * half_w, dst_u + y * extra_stride_u,
+                            half_w))
+            << "C U mismatch w=" << width << " h=" << height << " row=" << y;
+        ASSERT_EQ(0, memcmp(src_v + y * half_w, dst_v + y * extra_stride_v,
+                            half_w))
+            << "C V mismatch w=" << width << " h=" << height << " row=" << y;
+      }
+    }
+  }
+
+  // Multi-CPU-mask: each SIMD path must match.
+  for (int m = 0; m < num_masks; ++m) {
+    const int cpu_mask = cpu_masks[m];
+    MaskCpuFlags(cpu_mask);
+
+    for (int height : kHeights) {
+      const int abs_h = height < 0 ? -height : height;
+      const int half_h = (abs_h + 1) >> 1;
+      for (int width : kWidths) {
+        const int half_w = (width + 1) >> 1;
+
+        // Exact stride (coalesce path).
+        memset(tmp_y, 0, width * abs_h);
+        memset(tmp_uv, 0, half_w * 2 * half_h);
+        memset(dst_y, 0, width * abs_h);
+        memset(dst_u, 0, half_w * half_h);
+        memset(dst_v, 0, half_w * half_h);
+
+        EXPECT_EQ(0,
+                  I420ToNV12(src_y, width, src_u, half_w, src_v, half_w, tmp_y,
+                             width, tmp_uv, half_w * 2, width, height));
+        EXPECT_EQ(0,
+                  NV12ToI420(tmp_y, width, tmp_uv, half_w * 2, dst_y, width,
+                             dst_u, half_w, dst_v, half_w, width, abs_h));
+
+        ASSERT_EQ(0, memcmp(src_u, dst_u, half_w * half_h))
+            << "mask=" << cpu_mask << " stride=exact w=" << width
+            << " h=" << height;
+        ASSERT_EQ(0, memcmp(src_v, dst_v, half_w * half_h))
+            << "mask=" << cpu_mask << " stride=exact w=" << width
+            << " h=" << height;
+
+        // Extra stride (non-coalesce path).
+        const int extra_y = width + 64;
+        const int extra_uv = half_w * 2 + 64;
+        const int extra_u = half_w + 64;
+        const int extra_v = half_w + 64;
+
+        memset(tmp_y, 0, extra_y * abs_h);
+        memset(tmp_uv, 0, extra_uv * half_h);
+        memset(dst_y, 0, extra_y * abs_h);
+        memset(dst_u, 0, extra_u * half_h);
+        memset(dst_v, 0, extra_v * half_h);
+
+        EXPECT_EQ(0,
+                  I420ToNV12(src_y, width, src_u, half_w, src_v, half_w, tmp_y,
+                             extra_y, tmp_uv, extra_uv, width, height));
+        EXPECT_EQ(0, NV12ToI420(tmp_y, extra_y, tmp_uv, extra_uv, dst_y,
+                                extra_y, dst_u, extra_u, dst_v, extra_v, width,
+                                abs_h));
+
+        for (int y = 0; y < half_h; ++y) {
+          ASSERT_EQ(0, memcmp(src_u + y * half_w, dst_u + y * extra_u, half_w))
+              << "mask=" << cpu_mask << " stride=extra w=" << width
+              << " h=" << height << " row=" << y;
+          ASSERT_EQ(0, memcmp(src_v + y * half_w, dst_v + y * extra_v, half_w))
+              << "mask=" << cpu_mask << " stride=extra w=" << width
+              << " h=" << height << " row=" << y;
+        }
+      }
+    }
+  }
+
+  free_aligned_buffer_page_end(src_y);
+  free_aligned_buffer_page_end(src_u);
+  free_aligned_buffer_page_end(src_v);
+  free_aligned_buffer_page_end(tmp_y);
+  free_aligned_buffer_page_end(tmp_uv);
+  free_aligned_buffer_page_end(dst_y);
+  free_aligned_buffer_page_end(dst_u);
+  free_aligned_buffer_page_end(dst_v);
+}
+
 TEST_F(LibYUVConvertTest, HalfConvertOverflowGuards) {
   const int w = 32;
   const int hw = 16;
