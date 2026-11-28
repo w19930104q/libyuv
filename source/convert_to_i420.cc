@@ -276,6 +276,15 @@ int ConvertToI420(const uint8_t* sample,
       const uint8_t* src_v;
       int halfwidth = (src_width + 1) / 2;
       int halfheight = (abs_src_height + 1) / 2;
+      // When crop starts at an odd offset and has an even width, the
+      // standard I420 formula (crop_width+1)/2 undercounts UV columns
+      // by 1, because the first UV pixel covers the even Y position
+      // before crop_x.  Shift the UV window right by one pixel so that
+      // all covered Y columns still get UV data without enlarging the
+      // output buffer.  The same logic applies vertically.
+      int crop_halfwidth = (crop_x + crop_width + 1) / 2 - (crop_x / 2);
+      int crop_halfheight =
+          (crop_y + abs_crop_height + 1) / 2 - (crop_y / 2);
       if (format == FOURCC_YV12) {
         src_v = sample + (ptrdiff_t)src_width * abs_src_height +
                 (ptrdiff_t)halfwidth * (crop_y / 2) + (crop_x / 2);
@@ -288,6 +297,17 @@ int ConvertToI420(const uint8_t* sample,
         src_v = sample + (ptrdiff_t)src_width * abs_src_height +
                 halfwidth * ((ptrdiff_t)halfheight + (crop_y / 2)) +
                 (crop_x / 2);
+      }
+      // Shift the UV window when the actual chroma extent differs from
+      // the standard I420 formula.  This avoids a missing-UV line at
+      // the crop boundary without increasing the output buffer size.
+      if (crop_halfwidth != (crop_width + 1) / 2) {
+        src_u += 1;
+        src_v += 1;
+      }
+      if (crop_halfheight != (abs_crop_height + 1) / 2) {
+        src_u += halfwidth;
+        src_v += halfwidth;
       }
       r = I420Rotate(src_y, src_width, src_u, halfwidth, src_v, halfwidth,
                      dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v,
