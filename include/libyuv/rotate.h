@@ -51,6 +51,20 @@ int I420Rotate(const uint8_t* src_y,
                int height,
                enum RotationMode mode);
 
+// Compute the output dimensions and minimum strides for an I420 rotation.
+// Use this to allocate destination buffers correctly before calling
+// I420Rotate.  The returned strides are the minimum required for each
+// plane in the rotated output; the caller may use larger strides.
+LIBYUV_API
+void I420RotateOutputSize(int width,
+                          int height,
+                          enum RotationMode mode,
+                          int* dst_width,
+                          int* dst_height,
+                          int* dst_stride_y,
+                          int* dst_stride_u,
+                          int* dst_stride_v);
+
 // Rotate I422 frame.
 LIBYUV_API
 int I422Rotate(const uint8_t* src_y,

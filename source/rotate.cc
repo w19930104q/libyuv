@@ -1067,10 +1067,18 @@ int I420Rotate(const uint8_t* src_y,
   switch (mode) {
     case kRotate0:
       // copy frame
+      if (dst_stride_y < width || dst_stride_u < halfwidth ||
+          dst_stride_v < halfwidth) {
+        return -1;
+      }
       return I420Copy(src_y, src_stride_y, src_u, src_stride_u, src_v,
                       src_stride_v, dst_y, dst_stride_y, dst_u, dst_stride_u,
                       dst_v, dst_stride_v, width, height);
     case kRotate90:
+      if (dst_stride_y < height || dst_stride_u < halfheight ||
+          dst_stride_v < halfheight) {
+        return -1;
+      }
       RotatePlane90(src_y, src_stride_y, dst_y, dst_stride_y, width, height);
       RotatePlane90(src_u, src_stride_u, dst_u, dst_stride_u, halfwidth,
                     halfheight);
@@ -1078,6 +1086,10 @@ int I420Rotate(const uint8_t* src_y,
                     halfheight);
       return 0;
     case kRotate270:
+      if (dst_stride_y < height || dst_stride_u < halfheight ||
+          dst_stride_v < halfheight) {
+        return -1;
+      }
       RotatePlane270(src_y, src_stride_y, dst_y, dst_stride_y, width, height);
       RotatePlane270(src_u, src_stride_u, dst_u, dst_stride_u, halfwidth,
                      halfheight);
@@ -1085,6 +1097,10 @@ int I420Rotate(const uint8_t* src_y,
                      halfheight);
       return 0;
     case kRotate180:
+      if (dst_stride_y < width || dst_stride_u < halfwidth ||
+          dst_stride_v < halfwidth) {
+        return -1;
+      }
       RotatePlane180(src_y, src_stride_y, dst_y, dst_stride_y, width, height);
       RotatePlane180(src_u, src_stride_u, dst_u, dst_stride_u, halfwidth,
                      halfheight);
@@ -1095,6 +1111,53 @@ int I420Rotate(const uint8_t* src_y,
       break;
   }
   return -1;
+}
+
+// Compute the output dimensions and minimum strides for an I420 rotation.
+// The caller can use this to allocate the destination buffers correctly
+// before calling I420Rotate.  The returned strides are the minimum
+// required; larger strides are allowed.
+LIBYUV_API
+void I420RotateOutputSize(int width,
+                          int height,
+                          enum RotationMode mode,
+                          int* dst_width,
+                          int* dst_height,
+                          int* dst_stride_y,
+                          int* dst_stride_u,
+                          int* dst_stride_v) {
+  if (!dst_width || !dst_height || !dst_stride_y || !dst_stride_u ||
+      !dst_stride_v) {
+    return;
+  }
+  int halfwidth = (width + 1) >> 1;
+  int halfheight = (height + 1) >> 1;
+
+  switch (mode) {
+    case kRotate0:
+    case kRotate180:
+      *dst_width = width;
+      *dst_height = height;
+      *dst_stride_y = width;
+      *dst_stride_u = halfwidth;
+      *dst_stride_v = halfwidth;
+      break;
+    case kRotate90:
+    case kRotate270:
+      *dst_width = height;
+      *dst_height = width;
+      *dst_stride_y = height;
+      *dst_stride_u = halfheight;
+      *dst_stride_v = halfheight;
+      break;
+    default:
+      *dst_width = 0;
+      *dst_height = 0;
+      *dst_stride_y = 0;
+      *dst_stride_u = 0;
+      *dst_stride_v = 0;
+      break;
+  }
 }
 
 // I422 has half width x full height UV planes, so rotate by 90 and 270

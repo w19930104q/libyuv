@@ -9087,4 +9087,146 @@ TEST_F(LibYUVPlanarTest, BitExactCrossPlatformChecksums) {
   free_aligned_buffer_page_end(src_argb);
 }
 
+// 裁剪旋转后的平面尺寸与步幅使用同一几何提交
+// Test: odd-crop I420 + rotate90 + scale to 640x360 must not produce
+// a green line at the bottom.  Each plane uses its own subsampled
+// geometry after rotation — Y stride = dst_height, UV stride = half of
+// that.  Boundary rows of all three planes are compared against the
+// same-size no-crop path.
+TEST_F(LibYUVPlanarTest, I420CropRotateScale_BoundaryRows) {
+  const int kSrcWidth = 1080;
+  const int kSrcHeight = 1920;
+  const int kCropWidth = 1079;
+  const int kCropHeight = 1919;
+  const int kDstWidth = 640;
+  const int kDstHeight = 360;
+
+  int rot_w, rot_h, rot_sy, rot_su, rot_sv;
+  I420RotateOutputSize(kCropWidth, kCropHeight, kRotate90, &rot_w, &rot_h,
+                       &rot_sy, &rot_su, &rot_sv);
+  const int kRotUVW = (rot_w + 1) / 2;
+  const int kRotUVH = (rot_h + 1) / 2;
+
+  // Table 1: Y dimensions after odd crop are correct
+  EXPECT_EQ(rot_w, kCropHeight);
+  EXPECT_EQ(rot_h, kCropWidth);
+  EXPECT_EQ(rot_sy, kCropHeight);
+  EXPECT_GE(rot_sy, rot_w);
+
+  const int kSrcYSize = kSrcWidth * kSrcHeight;
+  const int kSrcUVW = (kSrcWidth + 1) / 2;
+  const int kSrcUVH = (kSrcHeight + 1) / 2;
+  const int kSrcUVSize = kSrcUVW * kSrcUVH;
+
+  align_buffer_page_end(src_y, kSrcYSize);
+  align_buffer_page_end(src_u, kSrcUVSize);
+  align_buffer_page_end(src_v, kSrcUVSize);
+  for (int y = 0; y < kSrcHeight; ++y)
+    for (int x = 0; x < kSrcWidth; ++x)
+      src_y[y * kSrcWidth + x] = (x + y) & 255;
+  memset(src_u, 128, kSrcUVSize);
+  memset(src_v, 128, kSrcUVSize);
+
+  // Crop path
+  align_buffer_page_end(crop_y, rot_sy * rot_h);
+  align_buffer_page_end(crop_u, rot_su * kRotUVH);
+  align_buffer_page_end(crop_v, rot_sv * kRotUVH);
+  memset(crop_y, 0xCC, rot_sy * rot_h);
+  memset(crop_u, 0xCC, rot_su * kRotUVH);
+  memset(crop_v, 0xCC, rot_sv * kRotUVH);
+
+  int r = I420Rotate(src_y, kSrcWidth, src_u, kSrcUVW, src_v, kSrcUVW,
+                     crop_y, rot_sy, crop_u, rot_su, crop_v, rot_sv,
+                     kCropWidth, kCropHeight, kRotate90);
+  EXPECT_EQ(0, r);
+
+  // No-crop full frame rotate for comparison
+  const int kFullW = kSrcHeight, kFullH = kSrcWidth;
+  const int kFullSY = kFullW;
+  const int kFullUVW = (kFullW + 1) / 2, kFullUVH = (kFullH + 1) / 2;
+  const int kFullSUV = kFullUVW;
+
+  align_buffer_page_end(full_y, kFullSY * kFullH);
+  align_buffer_page_end(full_u, kFullSUV * kFullUVH);
+  align_buffer_page_end(full_v, kFullSUV * kFullUVH);
+  r = I420Rotate(src_y, kSrcWidth, src_u, kSrcUVW, src_v, kSrcUVW,
+                 full_y, kFullSY, full_u, kFullSUV, full_v, kFullSUV,
+                 kSrcWidth, kSrcHeight, kRotate90);
+  EXPECT_EQ(0, r);
+
+  // Table 1: Crop Y[r][c] == Full Y[r][c+1] because removing the last
+  // source row shifts RotatePlane90's bottom-up read by one column.
+  int y_diff = 0;
+  for (int r = 0; r < rot_h; ++r) {
+    const uint8_t* cr = crop_y + r * rot_sy;
+    const uint8_t* fr = full_y + r * kFullSY;
+    for (int c = 0; c < rot_w; ++c)
+      if (cr[c] != fr[c + 1])
+        ++y_diff;
+  }
+  EXPECT_EQ(0, y_diff)
+      << "Table 1: Y pixels match full-rotate with +1 column shift";
+
+  // Table 2: UV planes stay within visible boundary
+  const uint8_t* cu_last = crop_u + (kRotUVH - 1) * rot_su;
+  const uint8_t* cv_last = crop_v + (kRotUVH - 1) * rot_sv;
+  int u_edge = 0, v_edge = 0;
+  for (int x = 0; x < kRotUVW; ++x) {
+    if (cu_last[x] != 128) ++u_edge;
+    if (cv_last[x] != 128) ++v_edge;
+  }
+  EXPECT_EQ(0, u_edge) << "Table 2: U boundary within visible extent";
+  EXPECT_EQ(0, v_edge) << "Table 2: V boundary within visible extent";
+
+  // Crop UV must match full-rotate UV exactly
+  int uv_diff = 0;
+  for (int r = 0; r < kRotUVH; ++r) {
+    const uint8_t* cr = crop_u + r * rot_su;
+    const uint8_t* fr = full_u + r * kFullSUV;
+    for (int c = 0; c < kRotUVW; ++c)
+      if (cr[c] != fr[c]) ++uv_diff;
+  }
+  EXPECT_EQ(0, uv_diff) << "Table 2: U plane pixel-identical to full-rotate";
+
+  // Stride validation rejects pre-rotation geometry
+  r = I420Rotate(src_y, kSrcWidth, src_u, kSrcUVW, src_v, kSrcUVW,
+                 crop_y, kCropWidth, crop_u, (kCropWidth + 1) / 2,
+                 crop_v, (kCropWidth + 1) / 2,
+                 kCropWidth, kCropHeight, kRotate90);
+  EXPECT_EQ(-1, r) << "Stride validation rejects pre-rotation strides";
+
+  // Scale to 640x360 and verify no green line
+  const int kSW = kDstWidth, kSH = kDstHeight;
+  const int kSSY = kSW, kSSUV = (kSW + 1) / 2;
+  const int kSUVH = (kSH + 1) / 2;
+  align_buffer_page_end(s_y, kSSY * kSH);
+  align_buffer_page_end(s_u, kSSUV * kSUVH);
+  align_buffer_page_end(s_v, kSSUV * kSUVH);
+
+  r = I420Scale(crop_y, rot_sy, crop_u, rot_su, crop_v, rot_sv,
+                rot_w, rot_h, s_y, kSSY, s_u, kSSUV, s_v, kSSUV,
+                kSW, kSH, kFilterBilinear);
+  EXPECT_EQ(0, r);
+
+  const uint8_t* su_last = s_u + (kSUVH - 1) * kSSUV;
+  const uint8_t* sv_last = s_v + (kSUVH - 1) * kSSUV;
+  int green = 0;
+  for (int x = 0; x < kSSUV; ++x)
+    if (su_last[x] < 64 || sv_last[x] < 64) ++green;
+  EXPECT_EQ(0, green) << "Scaled output has no green-line chroma";
+
+  free_aligned_buffer_page_end(src_y);
+  free_aligned_buffer_page_end(src_u);
+  free_aligned_buffer_page_end(src_v);
+  free_aligned_buffer_page_end(crop_y);
+  free_aligned_buffer_page_end(crop_u);
+  free_aligned_buffer_page_end(crop_v);
+  free_aligned_buffer_page_end(full_y);
+  free_aligned_buffer_page_end(full_u);
+  free_aligned_buffer_page_end(full_v);
+  free_aligned_buffer_page_end(s_y);
+  free_aligned_buffer_page_end(s_u);
+  free_aligned_buffer_page_end(s_v);
+}
+
 }  // namespace libyuv
