@@ -8110,6 +8110,12 @@ void BlendPlaneRow_C(const uint8_t* src0,
                      uint8_t* dst,
                      int width);
 
+void BlendPlaneRow_Premult_C(const uint8_t* src0,
+                              const uint8_t* src1,
+                              const uint8_t* alpha,
+                              uint8_t* dst,
+                              int width);
+
 // ARGB multiply images. Same API as Blend, but these require
 // pointer and width alignment for SSE2.
 void ARGBMultiplyRow_C(const uint8_t* src_argb,

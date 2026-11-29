@@ -881,6 +881,21 @@ int BlendPlane(const uint8_t* src_y0,
                int width,
                int height);
 
+// Alpha Blend plane with premultiplied source and store to destination.
+// Source is pre-multiplied by alpha (i.e. after ARGBAttenuate or equivalent).
+// Formula: dst = src0 + ((255 - alpha) * src1 + 255) / 256
+LIBYUV_API
+int BlendPlane_Premult(const uint8_t* src_y0,
+                        int src_stride_y0,
+                        const uint8_t* src_y1,
+                        int src_stride_y1,
+                        const uint8_t* alpha,
+                        int alpha_stride,
+                        uint8_t* dst_y,
+                        int dst_stride_y,
+                        int width,
+                        int height);
+
 // Alpha Blend YUV images and store to destination.
 // Source is not pre-multiplied by alpha.
 // Alpha is full width x height and subsampled to half size to apply to UV.

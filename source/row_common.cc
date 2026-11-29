@@ -3401,6 +3401,28 @@ void BlendPlaneRow_C(const uint8_t* src0,
 }
 #undef UBLEND
 
+#define UBLEND_PREMULT(f, b, a) clamp255((((256 - (a)) * (b)) >> 8) + (f))
+
+void BlendPlaneRow_Premult_C(const uint8_t* src0,
+                              const uint8_t* src1,
+                              const uint8_t* alpha,
+                              uint8_t* dst,
+                              int width) {
+  int x;
+  for (x = 0; x < width - 1; x += 2) {
+    dst[0] = UBLEND_PREMULT(src0[0], src1[0], alpha[0]);
+    dst[1] = UBLEND_PREMULT(src0[1], src1[1], alpha[1]);
+    src0 += 2;
+    src1 += 2;
+    alpha += 2;
+    dst += 2;
+  }
+  if (width & 1) {
+    dst[0] = UBLEND_PREMULT(src0[0], src1[0], alpha[0]);
+  }
+}
+#undef UBLEND_PREMULT
+
 #define ATTENUATE(f, a) (f * a + 255) >> 8
 
 // Multiply source RGB by alpha and store to destination.

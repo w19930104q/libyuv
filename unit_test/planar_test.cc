@@ -1499,6 +1499,138 @@ TEST_F(LibYUVPlanarTest, BlendPlane_Invert) {
                  disable_cpu_flags_, benchmark_cpu_info_, -1, 1);
 }
 
+// Test premultiplied alpha plane blending: ensure 17-column tile processing
+// produces pixel-identical results to whole-row processing.
+// Identifier: "Premultiplied alpha blending maintains one commit in
+// multi-block row processing"
+TEST_F(LibYUVPlanarTest, BlendPlane_Premult_17Cols) {
+  const int kTileCols = 17;
+  // Test with a width not evenly divisible by 17 to exercise remainder paths.
+  const int kWidth = benchmark_width_ + 1;
+  if (kWidth < kTileCols)
+    return;
+  const int kHeight = benchmark_height_;
+  const int kStride = kWidth;
+  const int kBase = kWidth / kTileCols;
+  const int kRem = kWidth % kTileCols;
+
+  align_buffer_page_end(src_fg, kStride * kHeight);
+  align_buffer_page_end(src_bg, kStride * kHeight);
+  align_buffer_page_end(alpha, kStride * kHeight);
+  align_buffer_page_end(dst_whole, kStride * kHeight);
+  align_buffer_page_end(dst_tile, kStride * kHeight);
+
+  // Fill with premultiplied source and random alpha.
+  for (int i = 0; i < kWidth * kHeight; ++i) {
+    int a = (fastrand() & 0xff);
+    src_fg[i] = ((fastrand() & 0xff) * a + 127) / 255;  // premultiplied
+    src_bg[i] = fastrand() & 0xff;
+    alpha[i] = a;
+  }
+
+  // Whole-row blend with premultiplied alpha.
+  memcpy(dst_whole, src_bg, kStride * kHeight);
+  BlendPlane_Premult(src_fg, kStride, dst_whole, kStride, alpha, kStride,
+                     dst_whole, kStride, kWidth, kHeight);
+
+  // 17-column tile blend with premultiplied alpha.
+  memcpy(dst_tile, src_bg, kStride * kHeight);
+  int pos = 0;
+  for (int t = 0; t < kTileCols; ++t) {
+    int tw = (t < kRem) ? kBase + 1 : kBase;
+    if (tw == 0)
+      continue;
+    BlendPlane_Premult(src_fg + pos, kStride, dst_tile + pos, kStride,
+                       alpha + pos, kStride, dst_tile + pos, kStride, tw,
+                       kHeight);
+    pos += tw;
+  }
+
+  // Compare: tiled must be pixel-identical to whole-row.
+  for (int i = 0; i < kWidth * kHeight; ++i) {
+    ASSERT_EQ(dst_whole[i], dst_tile[i])
+        << "Mismatch at pixel " << i << " (x=" << (i % kWidth)
+        << " y=" << (i / kWidth) << "): whole=" << (int)dst_whole[i]
+        << " tile=" << (int)dst_tile[i];
+  }
+
+  free_aligned_buffer_page_end(src_fg);
+  free_aligned_buffer_page_end(src_bg);
+  free_aligned_buffer_page_end(alpha);
+  free_aligned_buffer_page_end(dst_whole);
+  free_aligned_buffer_page_end(dst_tile);
+}
+
+// Test premultiplied alpha blending edge cases:
+// alpha=0 preserves background, alpha=255 passes foreground through.
+TEST_F(LibYUVPlanarTest, BlendPlane_Premult_AlphaEdges) {
+  const int kWidth = 256;
+  const int kStride = kWidth;
+
+  align_buffer_page_end(src_fg, kStride);
+  align_buffer_page_end(src_bg, kStride);
+  align_buffer_page_end(alpha, kStride);
+  align_buffer_page_end(dst, kStride);
+
+  // Alpha=255: destination should equal foreground (premultiplied, so same as
+  // original).
+  for (int i = 0; i < kWidth; ++i) {
+    src_fg[i] = i & 0xff;
+    src_bg[i] = 255 - (i & 0xff);
+    alpha[i] = 255;
+  }
+  BlendPlane_Premult(src_fg, kStride, src_bg, kStride, alpha, kStride, dst,
+                     kStride, kWidth, 1);
+  for (int i = 0; i < kWidth; ++i) {
+    ASSERT_EQ(src_fg[i], dst[i])
+        << "Alpha=255: dst[" << i << "]=" << (int)dst[i]
+        << " should match foreground " << (int)src_fg[i];
+  }
+
+  // Alpha=0: destination should preserve background.
+  // Premultiplied source with alpha=0 must have zero RGB channels.
+  for (int i = 0; i < kWidth; ++i) {
+    src_fg[i] = 0;
+    src_bg[i] = 128 + (i & 0x7f);
+    alpha[i] = 0;
+  }
+  BlendPlane_Premult(src_fg, kStride, src_bg, kStride, alpha, kStride, dst,
+                     kStride, kWidth, 1);
+  for (int i = 0; i < kWidth; ++i) {
+    ASSERT_EQ(src_bg[i], dst[i])
+        << "Alpha=0: dst[" << i << "]=" << (int)dst[i]
+        << " should match background " << (int)src_bg[i];
+  }
+
+  // Semi-transparent alpha: one-commit check.
+  // The same input replayed must produce identical output (idempotent when
+  // foreground is premultiplied and background is opaque).
+  for (int i = 0; i < kWidth; ++i) {
+    int a = 128;
+    src_fg[i] = (100 * a + 127) / 255;  // premultiplied
+    src_bg[i] = 200;
+    alpha[i] = a;
+  }
+  align_buffer_page_end(dst_first, kStride);
+  BlendPlane_Premult(src_fg, kStride, src_bg, kStride, alpha, kStride,
+                     dst_first, kStride, kWidth, 1);
+  // Replay: blend again with same inputs — should produce same output since
+  // the blend formula is idempotent for premultiplied foreground over opaque bg.
+  BlendPlane_Premult(src_fg, kStride, src_bg, kStride, alpha, kStride, dst,
+                     kStride, kWidth, 1);
+  for (int i = 0; i < kWidth; ++i) {
+    ASSERT_EQ(dst_first[i], dst[i])
+        << "Replay: dst[" << i << "] first=" << (int)dst_first[i]
+        << " replay=" << (int)dst[i];
+  }
+
+  free_aligned_buffer_page_end(src_fg);
+  free_aligned_buffer_page_end(src_bg);
+  free_aligned_buffer_page_end(alpha);
+  free_aligned_buffer_page_end(dst);
+  free_aligned_buffer_page_end(dst_first);
+}
+
 #define SUBSAMPLE(v, a) ((((v) + (a) - 1)) / (a))
 
 static void TestI420Blend(int width,

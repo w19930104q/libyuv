@@ -4665,6 +4665,59 @@ int BlendPlane(const uint8_t* src_y0,
   return 0;
 }
 
+// Alpha Blend plane with premultiplied source and store to destination.
+// Source is pre-multiplied by alpha.
+// Formula: dst = src0 + ((255 - alpha) * src1 + 255) / 256
+LIBYUV_API
+int BlendPlane_Premult(const uint8_t* src_y0,
+                        int src_stride_y0,
+                        const uint8_t* src_y1,
+                        int src_stride_y1,
+                        const uint8_t* alpha,
+                        int alpha_stride,
+                        uint8_t* dst_y,
+                        int dst_stride_y,
+                        int width,
+                        int height) {
+  int y;
+  void (*BlendPlaneRow_Premult)(const uint8_t* src0, const uint8_t* src1,
+                                 const uint8_t* alpha, uint8_t* dst,
+                                 int width) = BlendPlaneRow_Premult_C;
+  if (!src_y0 || !src_y1 || !alpha || !dst_y || width <= 0 || height == 0 ||
+      height == INT_MIN) {
+    return -1;
+  }
+  // Negative height means invert the image.
+  if (height < 0) {
+    height = -height;
+    dst_y = dst_y + (ptrdiff_t)(height - 1) * dst_stride_y;
+    dst_stride_y = -dst_stride_y;
+  }
+
+  // Coalesce rows.
+  if (src_stride_y0 == width && src_stride_y1 == width &&
+      alpha_stride == width && dst_stride_y == width &&
+      (ptrdiff_t)width * height <= INT_MAX) {
+    width *= height;
+    height = 1;
+    src_stride_y0 = src_stride_y1 = alpha_stride = dst_stride_y = 0;
+  }
+
+// SIMD dispatch for BlendPlaneRow_Premult can be added here,
+  // following the same pattern as BlendPlane.
+  // For now the C implementation handles all widths correctly.
+  (void)BlendPlaneRow_Premult;
+
+  for (y = 0; y < height; ++y) {
+    BlendPlaneRow_Premult(src_y0, src_y1, alpha, dst_y, width);
+    src_y0 += src_stride_y0;
+    src_y1 += src_stride_y1;
+    alpha += alpha_stride;
+    dst_y += dst_stride_y;
+  }
+  return 0;
+}
+
 #define MAXTWIDTH 2048
 // Alpha Blend YUV images and store to destination.
 LIBYUV_API
