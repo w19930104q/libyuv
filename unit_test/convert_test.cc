@@ -4125,6 +4125,97 @@ TEST_F(LibYUVConvertTest, HalfConvertOverflowGuards) {
   free_aligned_buffer_page_end_16(duv16);
 }
 
+// Verify I420 <-> NV12 roundtrip preserves chroma pair identity.
+// Uses a 2-pixel wide color-bar pattern and compares chroma values
+// pixel-position accurate after the roundtrip.
+TEST_F(LibYUVConvertTest, I420ToNV12Roundtrip_ChromaIdentity) {
+  // Test a range of widths including 2 (the user's 2-pixel color bar case)
+  const int kWidths[] = {1, 2, 3, 4, 5, 15, 16, 17, 31, 32, 33, 63, 64, 65};
+  const int kHeights[] = {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17};
+  const int kExtras[] = {0, 1, 3, 7};  // extra stride values
+
+  int max_w = 65, max_h = 17, max_extra = 7;
+  int max_hw = (max_w + 1) / 2;
+  int max_hh = (max_h + 1) / 2;
+
+  align_buffer_page_end(src_y, max_w * max_h);
+  align_buffer_page_end(src_u, max_hw * max_hh);
+  align_buffer_page_end(src_v, max_hw * max_hh);
+  align_buffer_page_end(dst_y, max_w * max_h);
+  align_buffer_page_end(dst_uv, max_hw * 2 * max_hh);
+  align_buffer_page_end(rt_u, max_hw * max_hh);
+  align_buffer_page_end(rt_v, max_hw * max_hh);
+
+  for (int extra : kExtras) {
+    for (int height : kHeights) {
+      int halfheight = (height + 1) >> 1;
+      for (int width : kWidths) {
+        int halfwidth = (width + 1) >> 1;
+        int y_stride = width + extra;
+        int uv_stride = halfwidth + extra;
+
+        // Fill I420 source chroma with a known position-dependent pattern:
+        // U = f(col, row), V = f(col, row) + 0x80 so we can distinguish them
+        for (int y = 0; y < halfheight; y++) {
+          for (int x = 0; x < halfwidth; x++) {
+            src_u[y * uv_stride + x] = static_cast<uint8_t>((x * 17 + y * 43) & 0xff);
+            src_v[y * uv_stride + x] = static_cast<uint8_t>(((x * 17 + y * 43 + 0x80) & 0xff));
+          }
+        }
+        // Fill canary beyond valid width
+        for (int y = 0; y < halfheight; y++) {
+          for (int x = halfwidth; x < uv_stride; x++) {
+            src_u[y * uv_stride + x] = 0xCD;
+            src_v[y * uv_stride + x] = 0xCD;
+          }
+        }
+
+        // I420 -> NV12
+        EXPECT_EQ(0, I420ToNV12(src_y, y_stride, src_u, uv_stride,
+                                 src_v, uv_stride, dst_y, y_stride,
+                                 dst_uv, uv_stride * 2, width, height));
+
+        // NV12 -> I420
+        EXPECT_EQ(0, NV12ToI420(dst_y, y_stride, dst_uv, uv_stride * 2,
+                                 dst_y, y_stride, rt_u, uv_stride,
+                                 rt_v, uv_stride, width, height));
+
+        // Compare chroma: the roundtrip should be lossless identity
+        for (int y = 0; y < halfheight; y++) {
+          for (int x = 0; x < halfwidth; x++) {
+            EXPECT_EQ(src_u[y * uv_stride + x], rt_u[y * uv_stride + x])
+                << "U mismatch at (" << x << "," << y << ")"
+                << " width=" << width << " height=" << height
+                << " extra=" << extra;
+            EXPECT_EQ(src_v[y * uv_stride + x], rt_v[y * uv_stride + x])
+                << "V mismatch at (" << x << "," << y << ")"
+                << " width=" << width << " height=" << height
+                << " extra=" << extra;
+          }
+        }
+
+        // Canary bytes beyond halfwidth should remain untouched
+        for (int y = 0; y < halfheight; y++) {
+          for (int x = halfwidth; x < uv_stride; x++) {
+            EXPECT_EQ(0, rt_u[y * uv_stride + x])
+                << "U canary overwritten at (" << x << "," << y << ")";
+            EXPECT_EQ(0, rt_v[y * uv_stride + x])
+                << "V canary overwritten at (" << x << "," << y << ")";
+          }
+        }
+      }
+    }
+  }
+
+  free_aligned_buffer_page_end(src_y);
+  free_aligned_buffer_page_end(src_u);
+  free_aligned_buffer_page_end(src_v);
+  free_aligned_buffer_page_end(dst_y);
+  free_aligned_buffer_page_end(dst_uv);
+  free_aligned_buffer_page_end(rt_u);
+  free_aligned_buffer_page_end(rt_v);
+}
+
 #endif  // !defined(LEAN_TESTS)
 
 }  // namespace libyuv

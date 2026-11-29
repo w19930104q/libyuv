@@ -776,8 +776,8 @@ int I420ToNV12(const uint8_t* src_y,
                int dst_stride_uv,
                int width,
                int height) {
-  int halfwidth = (width + 1) / 2;
-  int halfheight = (height + 1) / 2;
+  int halfwidth = (width + 1) >> 1;
+  int halfheight = (height + 1) >> 1;
   if ((!src_y && dst_y) || !src_u || !src_v || !dst_uv || width <= 0 ||
       height == 0 || height == INT_MIN) {
     return -1;
@@ -794,6 +794,22 @@ int I420ToNV12(const uint8_t* src_y,
     src_v = src_v + (ptrdiff_t)(halfheight - 1) * src_stride_v;
     src_stride_u = -src_stride_u;
     src_stride_v = -src_stride_v;
+  }
+
+  // Coalesce rows.
+  if (src_stride_y == width && dst_stride_y == width &&
+      (ptrdiff_t)width * height <= INT_MAX) {
+    width *= height;
+    height = 1;
+    src_stride_y = dst_stride_y = 0;
+  }
+  // Coalesce rows.
+  if (src_stride_u == halfwidth && src_stride_v == halfwidth &&
+      dst_stride_uv == halfwidth * 2 &&
+      (ptrdiff_t)halfwidth * halfheight <= INT_MAX) {
+    halfwidth *= halfheight;
+    halfheight = 1;
+    src_stride_u = src_stride_v = dst_stride_uv = 0;
   }
   if (dst_y) {
     CopyPlane(src_y, src_stride_y, dst_y, dst_stride_y, width, height);
@@ -1286,7 +1302,7 @@ int ConvertFromI420(const uint8_t* y,
       int dst_uv_stride =
           dst_sample_stride ? dst_sample_stride : ((width + 1) / 2) * 2;
       uint8_t* dst_uv = dst_sample + (ptrdiff_t)dst_y_stride * abs_height;
-      int halfwidth = (width + 1) / 2;
+      int halfwidth = (width + 1) >> 1;
       int halfheight = SUBSAMPLE(height, 1, 1);
       CopyPlane(y, y_stride, dst_sample, dst_y_stride, width, height);
       MergeUVPlane(u, u_stride, v, v_stride, dst_uv, dst_uv_stride * 2,
